@@ -81,7 +81,8 @@ const roadmapSchema = new Schema<IRoadmapDocument>(
   },
   {
     timestamps: true,
-  }
+    optimisticConcurrency: true,
+  },
 );
 
 roadmapSchema.index({ userId: 1, createdAt: -1 });

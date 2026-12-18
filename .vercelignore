@@ -1,0 +1,10 @@
+.env
+.env.*
+**/.env
+**/.env.*
+.local-mongo
+.qa
+test-results
+playwright-report
+**/node_modules
+**/dist

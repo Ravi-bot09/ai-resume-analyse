@@ -1,7 +1,8 @@
 import mongoose, { Document, Schema } from 'mongoose';
 import bcrypt from 'bcryptjs';
 
-export interface IUserDocument extends Document {
+export interface IUserDocument extends Document<mongoose.Types.ObjectId> {
+  tokenVersion: number;
   name: string;
   email: string;
   password?: string;
@@ -19,6 +20,7 @@ export interface IUserDocument extends Document {
 
 const userSchema = new Schema<IUserDocument>(
   {
+    tokenVersion: { type: Number, default: 0 },
     name: {
       type: String,
       required: [true, 'Name is required'],
@@ -67,36 +69,27 @@ const userSchema = new Schema<IUserDocument>(
   },
   {
     timestamps: true,
-  }
+    optimisticConcurrency: true,
+  },
 );
 
-// Index for faster lookups
-userSchema.index({ email: 1 });
-userSchema.index({ googleId: 1 });
-
 // Hash password before saving
-userSchema.pre('save', async function (next) {
-  if (!this.isModified('password') || !this.password) return next();
+userSchema.pre('save', async function () {
+  if (!this.isModified('password') || !this.password) return;
   this.password = await bcrypt.hash(this.password, 12);
-  next();
 });
 
 // Compare password method
-userSchema.methods.comparePassword = async function (
-  candidatePassword: string
-): Promise<boolean> {
+userSchema.methods.comparePassword = async function (candidatePassword: string): Promise<boolean> {
   if (!this.password) return false;
   return bcrypt.compare(candidatePassword, this.password);
 };
 
 // Clean up expired refresh tokens on save
-userSchema.pre('save', function (next) {
+userSchema.pre('save', function () {
   if (this.refreshTokens) {
-    this.refreshTokens = this.refreshTokens.filter(
-      (rt) => rt.expiresAt > new Date()
-    );
+    this.refreshTokens = this.refreshTokens.filter((rt) => rt.expiresAt > new Date());
   }
-  next();
 });
 
 const User = mongoose.model<IUserDocument>('User', userSchema);

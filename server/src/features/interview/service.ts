@@ -1,156 +1,82 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
-import config from '../../config/env.js';
+import { generate, score, line, list } from '../../utils/ai.js';
+import { z } from 'zod';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { extractJson } from '../../utils/jsonParser.js';
 import Interview, { type IInterviewDocument } from './model.js';
 
 class InterviewService {
-  private genAI: GoogleGenerativeAI | null = null;
-
-  constructor() {
-    if (config.geminiApiKey) {
-      this.genAI = new GoogleGenerativeAI(config.geminiApiKey);
-    }
-  }
-
   async startInterview(userId: string, configData: IInterviewDocument['config']) {
-    if (!this.genAI) throw new ApiError(503, 'Gemini API key is not configured.');
-
-    const model = this.genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-    const prompt = `
-      You are an expert technical interviewer for ${configData.company} hiring for a ${configData.experienceLevel} ${configData.role} role.
-      The interview type is ${configData.interviewType}.
-      Generate exactly ${configData.numberOfQuestions} interview questions tailored to this scenario.
-      
-      Output ONLY valid JSON matching this schema:
-      {
-        "questions": [
-          {
-            "question": "string",
-            "category": "string (e.g., Data Structures, System Design, Behavioral, React)",
-            "difficulty": "Easy" | "Medium" | "Hard"
-          }
-        ]
-      }
-    `;
-
-    try {
-      const result = await model.generateContent(prompt);
-      let text = result.response.text();
-      const parsed = extractJson(text);
-
-      const interview = await Interview.create({
-        userId,
-        config: configData,
-        questions: parsed.questions,
-        status: 'in-progress',
-      });
-      return interview;
-    } catch (error) {
-      console.error('Interview Generation Error:', error);
-      throw new ApiError(500, 'Failed to generate interview questions.');
-    }
+    const { questions } = await generate(
+      'Generate exactly numberOfQuestions interview questions for this role, company, format and experience level.',
+      configData,
+      z.object({
+        questions: z
+          .array(
+            z.object({
+              question: line,
+              category: line,
+              difficulty: z.enum(['Easy', 'Medium', 'Hard']),
+            }),
+          )
+          .length(configData.numberOfQuestions),
+      }),
+    );
+    return Interview.create({ userId, config: configData, questions });
   }
 
   async submitAnswer(userId: string, interviewId: string, questionIndex: number, answer: string) {
-    if (!this.genAI) throw new ApiError(503, 'Gemini API key is not configured.');
-
     const interview = await Interview.findOne({ _id: interviewId, userId });
     if (!interview) throw new ApiError(404, 'Interview not found.');
-    if (interview.status !== 'in-progress') throw new ApiError(400, 'Interview is not in progress.');
-    if (questionIndex < 0 || questionIndex >= interview.questions.length) throw new ApiError(400, 'Invalid question index.');
+    if (interview.status !== 'in-progress')
+      throw new ApiError(400, 'Interview is not in progress.');
+    if (questionIndex < 0 || questionIndex >= interview.questions.length)
+      throw new ApiError(400, 'Invalid question index.');
 
     const questionDoc = interview.questions[questionIndex];
+    if (questionDoc.userAnswer) throw new ApiError(409, 'Already answered. Reopen the interview.');
     questionDoc.userAnswer = answer;
-
-    const model = this.genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-    const prompt = `
-      You are evaluating a candidate's answer to an interview question for a ${interview.config.role} role at ${interview.config.company}.
-      
-      Question: "${questionDoc.question}"
-      Category: ${questionDoc.category}
-      Difficulty: ${questionDoc.difficulty}
-      
-      Candidate's Answer: "${answer}"
-      
-      Evaluate the answer and provide ONLY valid JSON matching this schema:
-      {
-        "score": number (0-100),
-        "strengths": ["string"],
-        "improvements": ["string"],
-        "idealAnswer": "string (how you would ideally answer this briefly)"
-      }
-    `;
-
-    try {
-      const result = await model.generateContent(prompt);
-      let text = result.response.text();
-      questionDoc.evaluation = extractJson(text);
-
-      await interview.save();
-      return questionDoc;
-    } catch (error) {
-      console.error('Answer Evaluation Error:', error);
-      throw new ApiError(500, 'Failed to evaluate answer.');
-    }
+    questionDoc.evaluation = await generate(
+      'Evaluate this answer. Provide feedback and a model answer without claiming personal experience.',
+      { role: interview.config.role, question: questionDoc.question, answer },
+      z.object({ score, strengths: list, improvements: list, idealAnswer: line }),
+    );
+    await interview.save();
+    return questionDoc;
   }
 
   async finishInterview(userId: string, interviewId: string) {
-    if (!this.genAI) throw new ApiError(503, 'Gemini API key is not configured.');
-
     const interview = await Interview.findOne({ _id: interviewId, userId });
     if (!interview) throw new ApiError(404, 'Interview not found.');
-    if (interview.status !== 'in-progress') throw new ApiError(400, 'Interview is already finished.');
+    if (interview.status !== 'in-progress')
+      throw new ApiError(400, 'Interview is already finished.');
 
-    const answeredQuestions = interview.questions.filter(q => q.userAnswer && q.evaluation);
+    const answeredQuestions = interview.questions.filter((q) => q.userAnswer && q.evaluation);
     if (answeredQuestions.length === 0) throw new ApiError(400, 'No questions were answered.');
 
-    const model = this.genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-    const prompt = `
-      You are providing final feedback for a ${interview.config.role} interview candidate.
-      
-      Here are the questions and their evaluations:
-      ${JSON.stringify(answeredQuestions.map(q => ({
-        question: q.question,
-        score: q.evaluation?.score,
-        strengths: q.evaluation?.strengths,
-        improvements: q.evaluation?.improvements
-      })))}
-      
-      Provide a final scorecard in ONLY valid JSON matching this schema:
-      {
-        "overallScores": {
-          "communication": number (0-100),
-          "technical": number (0-100),
-          "confidence": number (0-100),
-          "problemSolving": number (0-100),
-          "overallScore": number (0-100)
-        },
-        "finalFeedback": {
-          "summary": "string",
-          "topStrengths": ["string"],
-          "areasToImprove": ["string"],
-          "recommendedResources": ["string"],
-          "readinessLevel": "Not Ready" | "Needs Work" | "Almost Ready" | "Ready"
-        }
-      }
-    `;
-
-    try {
-      const result = await model.generateContent(prompt);
-      let text = result.response.text();
-      const parsed = extractJson(text);
-
-      interview.overallScores = parsed.overallScores;
-      interview.finalFeedback = parsed.finalFeedback;
-      interview.status = 'completed';
-
-      await interview.save();
-      return interview;
-    } catch (error) {
-      console.error('Interview Finalization Error:', error);
-      throw new ApiError(500, 'Failed to generate final scorecard.');
-    }
+    const results = await generate(
+      'Summarize performance on the evaluated interview questions.',
+      { config: interview.config, questions: answeredQuestions },
+      z.object({
+        overallScores: z.object({
+          communication: score,
+          technical: score,
+          confidence: score,
+          problemSolving: score,
+          overallScore: score,
+        }),
+        finalFeedback: z.object({
+          summary: line,
+          topStrengths: list,
+          areasToImprove: list,
+          recommendedResources: list,
+          readinessLevel: z.enum(['Not Ready', 'Needs Work', 'Almost Ready', 'Ready']),
+        }),
+      }),
+    );
+    Object.assign(interview, results, {
+      status: 'completed',
+      duration: Math.round((Date.now() - interview.createdAt.getTime()) / 1000),
+    });
+    return interview.save();
   }
 
   async getInterviews(userId: string) {

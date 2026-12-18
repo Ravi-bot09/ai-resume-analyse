@@ -1,65 +1,36 @@
-import { Request, Response, NextFunction } from 'express';
-
-interface AppError extends Error {
-  statusCode?: number;
-  isOperational?: boolean;
-}
-
-export const errorHandler = (
-  err: any,
-  _req: Request,
-  res: Response,
-  _next: NextFunction
-): void => {
-  let error = { ...err };
-  error.message = err.message;
-  let statusCode = err.statusCode || 500;
-
-  // Mongoose bad ObjectId
-  if (err.name === 'CastError') {
-    const message = `Resource not found`;
-    error = new ApiError(404, message);
-    statusCode = 404;
-  }
-
-  // Mongoose duplicate key
-  if (err.code === 11000) {
-    const message = 'Duplicate field value entered';
-    error = new ApiError(400, message);
-    statusCode = 400;
-  }
-
-  // Mongoose validation error
-  if (err.name === 'ValidationError') {
-    const message = Object.values(err.errors).map((val: any) => val.message).join(', ');
-    error = new ApiError(400, message);
-    statusCode = 400;
-  }
-
-  const message = error.message || 'Internal Server Error';
-
-  console.error(`❌ [${statusCode}] ${message}`);
-
-  res.status(statusCode).json({
-    success: false,
-    error: message,
-    ...(process.env.NODE_ENV === 'development' && { stack: err.stack }),
-  });
-};
+import type { ErrorRequestHandler, RequestHandler } from 'express';
+import { MulterError } from 'multer';
+import { ZodError } from 'zod';
 
 export class ApiError extends Error {
-  statusCode: number;
-  isOperational: boolean;
-
-  constructor(statusCode: number, message: string) {
+  constructor(
+    public statusCode: number,
+    message: string,
+  ) {
     super(message);
-    this.statusCode = statusCode;
-    this.isOperational = true;
-    Error.captureStackTrace(this, this.constructor);
   }
 }
-
-export const notFound = (req: Request, _res: Response, next: NextFunction): void => {
-  const error = new ApiError(404, `Route not found: ${req.originalUrl}`);
-  next(error);
+export const notFound: RequestHandler = (_req, _res, next) =>
+  next(new ApiError(404, 'Route not found'));
+export const errorHandler: ErrorRequestHandler = (err, _req, res, next) => {
+  if (res.headersSent) return next(err);
+  let error = new ApiError(500, 'Something went wrong. Try again later.');
+  if (err instanceof ApiError) error = err;
+  else if (err instanceof ZodError)
+    error = new ApiError(400, err.issues[0]?.message || 'Check your input.');
+  else if (err instanceof MulterError)
+    error =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? new ApiError(413, 'Files must be 10 MB or smaller.')
+        : new ApiError(400, 'Check the file and upload fields.');
+  else if (err.code === 11000 || err.name === 'VersionError')
+    error = new ApiError(409, 'Record already exists or changed. Refresh and try again.');
+  else if (err.name === 'CastError' || err.name === 'ValidationError' || err.status === 400)
+    error = new ApiError(400, 'Invalid request or identifier.');
+  else if (err.status === 413) error = new ApiError(413, 'Request too large.');
+  else if (err.name?.startsWith('Mongo'))
+    error = new ApiError(503, 'Database unavailable. Try again shortly.');
+  if (error.statusCode >= 500 && !(err instanceof ApiError))
+    console.error('Request failed', error.statusCode, err.name);
+  res.status(error.statusCode).json({ success: false, error: error.message });
 };

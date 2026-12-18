@@ -6,41 +6,37 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "lint": "echo \"No linter configured\""
+    "lint": "oxlint src",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.24.0",
     "bcryptjs": "^3.0.2",
-    "cloudinary": "^2.6.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",
-    "express": "^5.1.0",
+    "express": "^5.3.0",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.14.0",
-    "morgan": "^1.10.0",
-    "multer": "^2.0.0",
+    "mongoose": "9.13.4",
+    "multer": "^2.5.0",
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
-    "pdf-parse": "^1.1.1",
+    "pdf-parse": "2.4.5",
     "shared": "workspace:*",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7",
+    "@google/genai": "3.9.0"
   },
   "devDependencies": {
-    "@types/bcryptjs": "^3.0.0",
     "@types/cookie-parser": "^1.4.8",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/jsonwebtoken": "^9.0.9",
-    "@types/morgan": "^1.9.9",
-    "@types/multer": "^1.4.12",
+    "@types/multer": "^2.3.0",
     "@types/node": "^22.14.0",
     "@types/passport": "^1.0.17",
     "@types/passport-google-oauth20": "^2.0.16",
-    "@types/pdf-parse": "^1.1.4",
     "tsx": "^4.19.0",
-    "typescript": "~5.8.0"
+    "typescript": "~6.0.2"
   }
 }

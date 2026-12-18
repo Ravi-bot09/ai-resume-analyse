@@ -98,7 +98,7 @@ const resumeSchema = new Schema<IResumeDocument>(
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 // Compound index for user-specific queries

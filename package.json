@@ -2,23 +2,28 @@
   "name": "ai-career-coach",
   "version": "1.0.0",
   "private": true,
-  "description": "AI Career Coach & Interview Copilot — Full-stack career coaching platform",
+  "description": "AI Career Coach and Interview Copilot",
   "scripts": {
-    "dev": "concurrently \"pnpm --filter client dev\" \"pnpm --filter server dev\"",
-    "dev:client": "pnpm --filter client dev",
-    "dev:server": "pnpm --filter server dev",
+    "dev": "node scripts/dev.mjs",
+    "dev:client": "node scripts/dev.mjs client",
+    "dev:server": "node scripts/dev.mjs server",
     "build": "pnpm --filter shared build && pnpm --filter client build && pnpm --filter server build",
-    "build:client": "pnpm --filter client build",
-    "build:server": "pnpm --filter server build",
-    "lint": "pnpm -r lint",
-    "test": "pnpm -r test",
-    "clean": "pnpm -r exec rm -rf node_modules dist .turbo"
+    "build:client": "pnpm --filter shared build && pnpm --filter client build",
+    "build:server": "pnpm --filter shared build && pnpm --filter server build",
+    "lint": "oxlint client/src server/src shared/src scripts tests",
+    "test": "pnpm build:server && node --test tests/api.test.mjs",
+    "typecheck": "pnpm --filter shared build && pnpm -r typecheck",
+    "test:e2e": "pnpm build && playwright test",
+    "dev:db": "node scripts/local-db.mjs"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "mongodb-memory-server-core": "12.0.0",
+    "@playwright/test": "1.66.0",
+    "oxlint": "^1.69.0"
   },
   "engines": {
-    "node": ">=20.0.0",
-    "pnpm": ">=9.0.0"
-  }
+    "node": ">=22.12.0",
+    "pnpm": "12.29.0"
+  },
+  "packageManager": "pnpm@12.29.0"
 }

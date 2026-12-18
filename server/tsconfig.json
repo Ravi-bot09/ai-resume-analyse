@@ -12,16 +12,7 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "sourceMap": true,
-    "declaration": true,
-    "baseUrl": "./src",
-    "paths": {
-      "@/*": ["./*"],
-      "@config/*": ["./config/*"],
-      "@features/*": ["./features/*"],
-      "@middleware/*": ["./middleware/*"],
-      "@ai/*": ["./ai/*"],
-      "@utils/*": ["./utils/*"]
-    }
+    "declaration": true
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist"]

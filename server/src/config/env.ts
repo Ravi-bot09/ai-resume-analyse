@@ -1,64 +1,70 @@
-import dotenv from "dotenv";
-import path from "path";
+import dotenv from 'dotenv';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 
-// Load .env from project root first, then fallback to server/.env
-const rootEnv = path.resolve(process.cwd(), "../.env");
-const serverEnv = path.resolve(process.cwd(), ".env");
-
-dotenv.config({ path: rootEnv });
-
-if (!process.env.GEMINI_API_KEY) {
-  dotenv.config({ path: serverEnv });
-}
-
-console.log("Current Working Directory:", process.cwd());
-console.log("Loaded .env from:", process.env.GEMINI_API_KEY ? rootEnv : serverEnv);
-console.log("Gemini API Key:", process.env.GEMINI_API_KEY);
-
+dotenv.config({
+  path: [path.resolve(__dirname, '../../../.env'), path.resolve(__dirname, '../../.env')],
+});
+const e = process.env;
+const nodeEnv = z.enum(['production', 'test', 'development']).parse(e.NODE_ENV || 'development');
+const prod = nodeEnv === 'production';
+const secret = (value?: string) =>
+  z
+    .string()
+    .min(32)
+    .parse(value || (!prod ? randomBytes(48).toString('hex') : undefined));
+const clientUrl = z
+  .url({ protocol: prod ? /^https$/ : /^https?$/ })
+  .parse(e.CLIENT_URL || (!prod ? 'http://127.0.0.1:5182' : undefined));
+if (new URL(clientUrl).origin !== clientUrl)
+  throw new Error('CLIENT_URL must be an origin without a trailing slash');
+const expiry = z.string().regex(/^[1-9]\d{0,4}[smhd]$/);
+const port = z.coerce
+  .number()
+  .int()
+  .min(1)
+  .max(65535)
+  .parse(e.PORT || 5108);
+const callback = e.GOOGLE_CALLBACK_URL || (!prod ? clientUrl + '/api/auth/google/callback' : '');
+const googleEnabled = Boolean(
+  e.GOOGLE_CLIENT_ID &&
+  e.GOOGLE_CLIENT_SECRET &&
+  z.url({ protocol: prod ? /^https$/ : /^https?$/ }).safeParse(callback).success,
+);
+const aiPolicy =
+  e.GEMINI_API_KEY?.trim() &&
+  (e.GEMINI_DATA_POLICY === 'approved' || (!prod && e.GEMINI_DATA_POLICY === 'synthetic'))
+    ? e.GEMINI_DATA_POLICY
+    : 'off';
 const config = {
-  port: parseInt(process.env.PORT || "5000", 10),
-  nodeEnv: process.env.NODE_ENV || "development",
-  clientUrl: process.env.CLIENT_URL || "http://localhost:5173",
-
-  // MongoDB
-  mongodbUri:
-    process.env.MONGODB_URI ||
-    "mongodb://localhost:27017/ai-career-coach",
-
-  // JWT
-  jwtAccessSecret:
-    process.env.JWT_ACCESS_SECRET ||
-    "dev-access-secret-change-in-production",
-  jwtRefreshSecret:
-    process.env.JWT_REFRESH_SECRET ||
-    "dev-refresh-secret-change-in-production",
-  jwtAccessExpiry: process.env.JWT_ACCESS_EXPIRY || "15m",
-  jwtRefreshExpiry: process.env.JWT_REFRESH_EXPIRY || "7d",
-
-  // Google OAuth
-  googleClientId: process.env.GOOGLE_CLIENT_ID || "",
-  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
-  googleCallbackUrl:
-    process.env.GOOGLE_CALLBACK_URL ||
-    "http://localhost:5000/api/auth/google/callback",
-
-  // Cloudinary
-  cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME || "",
-  cloudinaryApiKey: process.env.CLOUDINARY_API_KEY || "",
-  cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET || "",
-
-  // Gemini AI
-  geminiApiKey: process.env.GEMINI_API_KEY || "",
-
-  // Pinecone
-  pineconeApiKey: process.env.PINECONE_API_KEY || "",
-  pineconeIndex: process.env.PINECONE_INDEX || "ai-career-coach",
-
-  // Email
-  emailService: process.env.EMAIL_SERVICE || "resend",
-  emailApiKey: process.env.EMAIL_API_KEY || "",
-  emailFrom:
-    process.env.EMAIL_FROM || "noreply@aicareercoach.com",
+  port,
+  clientUrl,
+  googleEnabled,
+  aiPolicy,
+  nodeEnv,
+  trustProxy: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(5)
+    .parse(e.TRUST_PROXY_HOPS || 0),
+  mongodbUri: e.MONGODB_URI || (!prod ? 'mongodb://127.0.0.1:27017/ai-career-coach' : ''),
+  jwtAccessSecret: secret(e.JWT_ACCESS_SECRET),
+  jwtRefreshSecret: secret(e.JWT_REFRESH_SECRET),
+  jwtAccessExpiry: expiry.parse(e.JWT_ACCESS_EXPIRY || '15m'),
+  jwtRefreshExpiry: expiry.parse(e.JWT_REFRESH_EXPIRY || '7d'),
+  googleClientId: e.GOOGLE_CLIENT_ID || '',
+  googleClientSecret: e.GOOGLE_CLIENT_SECRET || '',
+  googleCallbackUrl: callback,
+  geminiApiKey: e.GEMINI_API_KEY?.trim(),
+  geminiModel: e.GEMINI_MODEL || 'gemini-3.1-flash-lite',
+  emailApiKey: e.EMAIL_API_KEY,
+  emailFrom: e.EMAIL_FROM,
 } as const;
-
+if (
+  config.jwtAccessSecret === config.jwtRefreshSecret ||
+  !/^mongodb(\+srv)?:\/\//.test(config.mongodbUri)
+)
+  throw new Error('Check MONGODB_URI and use independent JWT secrets');
 export default config;

@@ -1,3 +1,5 @@
+import Resume from './model.js';
+import { ApiError } from '../../middleware/errorHandler.js';
 import { Router, Response, NextFunction } from 'express';
 import { uploadResume } from '../../middleware/upload.js';
 import { protect, type AuthRequest } from '../../middleware/auth.js';
@@ -17,7 +19,7 @@ router.post(
         return;
       }
 
-      const resume = await resumeService.uploadResume(req.user._id, req.file);
+      const resume = await resumeService.uploadResume(req.account!._id, req.file);
 
       res.status(201).json({
         success: true,
@@ -36,7 +38,7 @@ router.post(
     } catch (error) {
       next(error);
     }
-  }
+  },
 );
 
 // GET /api/resumes — List all resumes for the authenticated user
@@ -45,12 +47,12 @@ router.get(
   protect,
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const resumes = await resumeService.getResumes(req.user._id);
+      const resumes = await resumeService.getResumes(req.account!._id);
       res.json({ success: true, data: resumes });
     } catch (error) {
       next(error);
     }
-  }
+  },
 );
 
 // GET /api/resumes/:id — Get a single resume
@@ -59,12 +61,12 @@ router.get(
   protect,
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const resume = await resumeService.getResumeById(req.user._id, req.params.id as string);
+      const resume = await resumeService.getResumeById(req.account!._id, req.params.id as string);
       res.json({ success: true, data: resume });
     } catch (error) {
       next(error);
     }
-  }
+  },
 );
 
 // DELETE /api/resumes/:id — Delete a resume
@@ -73,12 +75,25 @@ router.delete(
   protect,
   async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const result = await resumeService.deleteResume(req.user._id, req.params.id as string);
+      const result = await resumeService.deleteResume(req.account!._id, req.params.id as string);
       res.json({ success: true, data: result });
     } catch (error) {
       next(error);
     }
-  }
+  },
 );
 
+router.post('/:id/parse', protect, async (req: AuthRequest, res) => {
+  res.json({
+    success: true,
+    data: await resumeService.parse(req.account!._id, req.params.id as string),
+  });
+});
+router.get('/:id/file', protect, async (req: AuthRequest, res) => {
+  const resume = await Resume.findOne({ _id: req.params.id, userId: req.account!._id }).select(
+    'fileBuffer',
+  );
+  if (!resume) throw new ApiError(404, 'Resume not found.');
+  res.attachment('resume.pdf').type('application/pdf').send(resume.fileBuffer);
+});
 export default router;

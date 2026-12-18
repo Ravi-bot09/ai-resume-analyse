@@ -88,7 +88,8 @@ const interviewSchema = new Schema<IInterviewDocument>(
   },
   {
     timestamps: true,
-  }
+    optimisticConcurrency: true,
+  },
 );
 
 interviewSchema.index({ userId: 1, createdAt: -1 });

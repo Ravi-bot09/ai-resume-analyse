@@ -1,106 +1,72 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
-import config from '../../config/env.js';
+import { generate, line, list } from '../../utils/ai.js';
+import { z } from 'zod';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { extractJson } from '../../utils/jsonParser.js';
-import Roadmap, { type IRoadmapDocument } from './model.js';
+import Roadmap from './model.js';
 
 class LearningService {
-  private genAI: GoogleGenerativeAI | null = null;
-
-  constructor() {
-    if (config.geminiApiKey) {
-      this.genAI = new GoogleGenerativeAI(config.geminiApiKey);
-    }
-  }
-
-  async generateRoadmap(userId: string, targetRole: string, currentSkills: string[], durationWeeks: number) {
-    if (!this.genAI) throw new ApiError(503, 'Gemini API key is not configured.');
-
-    const model = this.genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-    const prompt = `
-      You are an expert technical career coach. Create a ${durationWeeks}-week study roadmap for someone aiming to become a ${targetRole}.
-      Their current skills are: ${currentSkills.join(', ')}. Focus on the skills they need to learn or improve.
-      
-      Output ONLY valid JSON matching this schema:
-      {
-        "goal": "string (1 sentence summarizing the objective)",
-        "targetSkills": ["string (list of skills they will learn)"],
-        "roadmap": [
-          {
-            "week": number (1 to ${durationWeeks}),
-            "theme": "string (e.g., Advanced React Patterns)",
-            "topics": [
-              {
-                "name": "string",
-                "description": "string",
-                "estimatedHours": number,
-                "day": number (1 to 7),
-                "resources": [
-                  {
-                    "title": "string",
-                    "url": "string (can be a generic search link if specific URL not known)",
-                    "type": "video" | "article" | "practice"
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
-    `;
-
-    try {
-      const result = await model.generateContent(prompt);
-      let text = result.response.text();
-      const parsed = extractJson(text);
-
-      let totalTopics = 0;
-      parsed.roadmap.forEach((week: any) => {
-        totalTopics += week.topics.length;
-      });
-
-      const newRoadmap = await Roadmap.create({
-        userId,
-        goal: parsed.goal,
-        targetRole,
-        currentSkills,
-        targetSkills: parsed.targetSkills,
-        duration: durationWeeks,
-        roadmap: parsed.roadmap,
-        progress: {
-          completedTopics: 0,
-          totalTopics,
-          currentWeek: 1,
-          streak: 0,
-        },
-      });
-
-      return newRoadmap;
-    } catch (error) {
-      console.error('Roadmap Generation Error:', error);
-      throw new ApiError(500, 'Failed to generate learning roadmap.');
-    }
+  async generateRoadmap(
+    userId: string,
+    targetRole: string,
+    currentSkills: string[],
+    durationWeeks: number,
+  ) {
+    const resource = z.object({
+      title: line,
+      url: z.url({ protocol: /^https$/ }),
+      type: z.enum(['video', 'article', 'practice']),
+    });
+    const topic = z.object({
+      name: line,
+      description: line,
+      estimatedHours: z.number().positive().max(24),
+      day: z.number().int().min(1).max(7),
+      resources: z.array(resource).max(3),
+    });
+    const plan = await generate(
+      'Plan one milestone per week with concise study tasks and credible HTTPS resources. Avoid guessing URLs.',
+      { targetRole, currentSkills, durationWeeks },
+      z.object({
+        goal: line,
+        targetSkills: list,
+        roadmap: z
+          .array(z.object({ theme: line, topics: z.array(topic).min(1).max(7) }))
+          .length(durationWeeks),
+      }),
+    );
+    const roadmap = plan.roadmap.map((week, index) => ({ ...week, week: index + 1 }));
+    return Roadmap.create({
+      ...plan,
+      userId,
+      targetRole,
+      currentSkills,
+      duration: durationWeeks,
+      roadmap,
+      progress: { totalTopics: roadmap.flatMap((w) => w.topics).length },
+    });
   }
 
   async toggleTopic(userId: string, roadmapId: string, weekIndex: number, topicIndex: number) {
     const roadmap = await Roadmap.findOne({ _id: roadmapId, userId });
     if (!roadmap) throw new ApiError(404, 'Roadmap not found');
 
-    const topic = roadmap.roadmap[weekIndex].topics[topicIndex];
+    const topic = roadmap.roadmap[weekIndex]?.topics[topicIndex];
     if (!topic) throw new ApiError(400, 'Topic not found');
 
     const isCompleting = !topic.isCompleted;
     topic.isCompleted = isCompleting;
     topic.completedAt = isCompleting ? new Date() : undefined;
 
-    roadmap.progress.completedTopics += isCompleting ? 1 : -1;
-    
-    // Update streak (simple version: just increment on complete)
-    if (isCompleting) {
-      roadmap.progress.streak += 1;
-      roadmap.progress.lastActivityDate = new Date();
-    }
-
+    const completed = roadmap.roadmap.flatMap((w) => w.topics).filter((t) => t.isCompleted);
+    roadmap.progress.completedTopics = completed.length;
+    roadmap.progress.currentWeek =
+      roadmap.roadmap.find((w) => w.topics.some((t) => !t.isCompleted))?.week ?? roadmap.duration;
+    const days = new Set(
+      completed.map((t) => Math.floor((t.completedAt?.getTime() ?? 0) / 86400000)),
+    );
+    let today = Math.floor(Date.now() / 86400000);
+    roadmap.progress.streak = 0;
+    while (days.has(today--)) roadmap.progress.streak++;
+    roadmap.progress.lastActivityDate = new Date();
     await roadmap.save();
     return roadmap;
   }

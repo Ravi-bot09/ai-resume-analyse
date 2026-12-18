@@ -1,25 +1,15 @@
 import mongoose from 'mongoose';
 import config from './env.js';
 
-const connectDB = async (): Promise<void> => {
+mongoose.connection.on('error', () =>
+  console.error('MongoDB connection failed. Check network and database configuration.'),
+);
+export default async function connectDB() {
   try {
-    const conn = await mongoose.connect(config.mongodbUri, {
-      maxPoolSize: 50,
-      serverSelectionTimeoutMS: 5000,
-    });
-    console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
-  } catch (error) {
-    console.error('❌ MongoDB Connection Error:', error);
-    process.exit(1);
+    await mongoose.connect(config.mongodbUri, { maxPoolSize: 10, serverSelectionTimeoutMS: 5000 });
+    console.log('MongoDB connected');
+  } catch {
+    console.warn('Database unavailable. Retrying in 10 seconds.');
+    setTimeout(connectDB, 10000);
   }
-};
-
-mongoose.connection.on('disconnected', () => {
-  console.warn('⚠️  MongoDB disconnected');
-});
-
-mongoose.connection.on('error', (err) => {
-  console.error('❌ MongoDB error:', err);
-});
-
-export default connectDB;
+}

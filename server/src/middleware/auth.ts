@@ -5,7 +5,7 @@ import User from '../features/auth/model.js';
 import { ApiError } from './errorHandler.js';
 
 export interface AuthRequest extends Request {
-  user?: any;
+  account?: { _id: string; email: string; role: 'user' | 'admin' };
 }
 
 /**
@@ -14,7 +14,7 @@ export interface AuthRequest extends Request {
 export const protect = async (
   req: AuthRequest,
   _res: Response,
-  next: NextFunction
+  next: NextFunction,
 ): Promise<void> => {
   try {
     const authHeader = req.headers.authorization;
@@ -23,18 +23,17 @@ export const protect = async (
     }
 
     const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, config.jwtAccessSecret) as {
+    const decoded = jwt.verify(token, config.jwtAccessSecret, { algorithms: ['HS256'] }) as {
       userId: string;
-      email: string;
-      role: string;
+      version: number;
     };
 
     const user = await User.findById(decoded.userId).select('-password -refreshTokens');
-    if (!user) {
+    if (!user || decoded.version !== user.tokenVersion) {
       throw new ApiError(401, 'User no longer exists');
     }
 
-    req.user = {
+    req.account = {
       _id: user._id.toString(),
       email: user.email,
       role: user.role,
@@ -53,12 +52,8 @@ export const protect = async (
 /**
  * Admin-only access
  */
-export const adminOnly = (
-  req: AuthRequest,
-  _res: Response,
-  next: NextFunction
-): void => {
-  if (req.user?.role !== 'admin') {
+export const adminOnly = (req: AuthRequest, _res: Response, next: NextFunction): void => {
+  if (req.account?.role !== 'admin') {
     next(new ApiError(403, 'Admin access required'));
     return;
   }

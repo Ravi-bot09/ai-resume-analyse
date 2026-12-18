@@ -1,59 +1,60 @@
 import axios from 'axios';
+import type { IAuthResponse } from 'shared';
 import { useAuthStore } from '@/store/authStore';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
-
-const api = axios.create({
-  baseURL: API_BASE_URL,
-  withCredentials: true,
-  headers: {
-    'Content-Type': 'application/json',
-  },
-});
-
-// Request interceptor — attach access token
-api.interceptors.request.use(
-  (config) => {
-    const token = useAuthStore.getState().accessToken;
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
-  },
-  (error) => Promise.reject(error)
-);
-
-// Response interceptor — auto-refresh on 401
-api.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const originalRequest = error.config;
-
-    if (error.response?.status === 401 && !originalRequest._retry) {
-      originalRequest._retry = true;
-
-      try {
-        const { data } = await axios.post(
-          `${API_BASE_URL}/auth/refresh`,
-          {},
-          { withCredentials: true }
-        );
-
-        const newToken = data.data.accessToken;
-        useAuthStore.getState().setAccessToken(newToken);
-
-        originalRequest.headers.Authorization = `Bearer ${newToken}`;
-        return api(originalRequest);
-      } catch (refreshError) {
-        useAuthStore.getState().logout();
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login';
-        }
+export const baseURL = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
+const api = axios.create({ baseURL, withCredentials: true, timeout: 95000 });
+export function message(error: unknown) {
+  if (axios.isAxiosError(error))
+    return String(
+      error.response?.data?.error ||
+        'Cannot reach the server. It may be starting up. Please retry shortly.',
+    );
+  return error instanceof Error ? error.message : 'Please try again.';
+}
+let session: Promise<void> | undefined;
+export function restore() {
+  if (!session) {
+    const refresh = async () => {
+      const state = useAuthStore.getState();
+      const { data } = await api.post<{ data: IAuthResponse | null }>('/auth/session');
+      if (state.user && state.user._id !== data.data?.user._id) {
+        state.logout();
+        return;
       }
-    }
-
-    return Promise.reject(error);
+      if (data.data) state.setAuth(data.data.user, data.data.accessToken);
+      else state.logout();
+    };
+    session = (
+      navigator.locks ? navigator.locks.request('career-session', refresh) : refresh()
+    ).finally(() => {
+      session = undefined;
+    });
   }
+  return session;
+}
+api.interceptors.request.use((request) => {
+  const token = useAuthStore.getState().accessToken;
+  if (token) request.headers.Authorization = 'Bearer ' + token;
+  return request;
+});
+api.interceptors.response.use(
+  (r) => r,
+  async (error) => {
+    const req = error.config;
+    const before = useAuthStore.getState();
+    if (
+      error.response?.status === 401 &&
+      req &&
+      !req._retry &&
+      before.user &&
+      !/^\/auth\/(login|signup|session|refresh)/.test(req.url)
+    ) {
+      req._retry = true;
+      if (req.headers.Authorization === 'Bearer ' + before.accessToken) await restore();
+      if (useAuthStore.getState().user?._id === before.user._id) return api(req);
+    }
+    throw error;
+  },
 );
-
 export default api;

@@ -1,104 +1,40 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { IUser } from 'shared';
+import { queryClient } from '@/lib/queryClient';
 
 interface AuthState {
   user: IUser | null;
   accessToken: string | null;
-  isAuthenticated: boolean;
   isLoading: boolean;
   isDarkMode: boolean;
   isSidebarCollapsed: boolean;
-
-  // Actions
   setAuth: (user: IUser, accessToken: string) => void;
-  setAccessToken: (token: string) => void;
   setUser: (user: IUser) => void;
   logout: () => void;
-  setLoading: (loading: boolean) => void;
   toggleDarkMode: () => void;
   toggleSidebar: () => void;
-  demoLogin: () => void;
 }
-
 export const useAuthStore = create<AuthState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       user: null,
       accessToken: null,
-      isAuthenticated: false,
       isLoading: true,
-      isDarkMode: typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
+      isDarkMode: matchMedia('(prefers-color-scheme: dark)').matches,
       isSidebarCollapsed: false,
-
-      setAuth: (user, accessToken) => {
-        set({
-          user,
-          accessToken,
-          isAuthenticated: true,
-          isLoading: false,
-        });
-      },
-
-      setAccessToken: (token) => {
-        set({ accessToken: token });
-      },
-
-      setUser: (user) => {
-        set({ user });
-      },
-
+      setAuth: (user, accessToken) => set({ user, accessToken, isLoading: false }),
+      setUser: (user) => set({ user }),
       logout: () => {
-        set({
-          user: null,
-          accessToken: null,
-          isAuthenticated: false,
-          isLoading: false,
-        });
+        queryClient.clear();
+        set({ user: null, accessToken: null, isLoading: false });
       },
-
-      setLoading: (loading) => {
-        set({ isLoading: loading });
-      },
-
-      toggleDarkMode: () => {
-        const newMode = !get().isDarkMode;
-        set({ isDarkMode: newMode });
-        if (newMode) {
-          document.documentElement.classList.remove('light');
-        } else {
-          document.documentElement.classList.add('light');
-        }
-      },
-
-      toggleSidebar: () => {
-        set({ isSidebarCollapsed: !get().isSidebarCollapsed });
-      },
-
-      demoLogin: () => {
-        const demoUser: IUser = {
-          _id: 'demo-user-123',
-          name: 'Demo User',
-          email: 'demo@example.com',
-          role: 'admin',
-          isVerified: true,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-        set({
-          user: demoUser,
-          accessToken: 'demo-token',
-          isAuthenticated: true,
-          isLoading: false,
-        });
-      },
+      toggleDarkMode: () => set((s) => ({ isDarkMode: !s.isDarkMode })),
+      toggleSidebar: () => set((s) => ({ isSidebarCollapsed: !s.isSidebarCollapsed })),
     }),
     {
-      name: 'auth-storage',
-      partialize: (state) => ({
-        isDarkMode: state.isDarkMode,
-        // Don't persist tokens in localStorage for security
-      }),
-    }
-  )
+      name: 'career-preferences',
+      partialize: (s) => ({ isDarkMode: s.isDarkMode, isSidebarCollapsed: s.isSidebarCollapsed }),
+    },
+  ),
 );

@@ -14,11 +14,7 @@ class AuthService {
       expiresIn: config.jwtAccessExpiry as jwt.SignOptions['expiresIn'],
     };
 
-    return jwt.sign(
-      { userId: user._id, email: user.email, role: user.role },
-      secret,
-      options
-    );
+    return jwt.sign({ userId: user._id, version: user.tokenVersion }, secret, options);
   }
 
   /**
@@ -31,9 +27,9 @@ class AuthService {
     };
 
     return jwt.sign(
-      { userId: user._id, tokenVersion: Date.now() },
+      { userId: user._id, jti: crypto.randomUUID(), version: user.tokenVersion },
       secret,
-      options
+      options,
     );
   }
 
@@ -49,20 +45,7 @@ class AuthService {
 
     const user = await User.create({ name, email: normalizedEmail, password });
 
-    const accessToken = this.generateAccessToken(user);
-    const refreshToken = this.generateRefreshToken(user);
-
-    // Store refresh token
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
-    user.refreshTokens.push({ token: refreshToken, expiresAt });
-    await user.save();
-
-    return {
-      user: this.sanitizeUser(user),
-      accessToken,
-      refreshToken,
-    };
+    return this.issue(user);
   }
 
   /**
@@ -80,70 +63,47 @@ class AuthService {
       throw new ApiError(401, 'Invalid email or password');
     }
 
-    const accessToken = this.generateAccessToken(user);
-    const refreshToken = this.generateRefreshToken(user);
-
-    // Store refresh token
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
-    user.refreshTokens.push({ token: refreshToken, expiresAt });
-    await user.save();
-
-    return {
-      user: this.sanitizeUser(user),
-      accessToken,
-      refreshToken,
-    };
+    return this.issue(user);
   }
 
   /**
    * Refresh access token using refresh token (with rotation)
    */
   async refreshAccessToken(oldRefreshToken: string) {
-    let decoded: any;
+    let decoded;
     try {
-      decoded = jwt.verify(oldRefreshToken, config.jwtRefreshSecret);
+      decoded = jwt.verify(oldRefreshToken, config.jwtRefreshSecret, { algorithms: ['HS256'] });
     } catch {
-      throw new ApiError(401, 'Invalid or expired refresh token');
+      throw new ApiError(401, 'Session expired');
     }
-
+    if (typeof decoded === 'string') throw new ApiError(401, 'Invalid session');
     const user = await User.findById(decoded.userId);
-    if (!user) {
-      throw new ApiError(401, 'User not found');
-    }
-
-    // Check if token exists in user's refresh tokens
-    const tokenIndex = user.refreshTokens.findIndex(
-      (rt) => rt.token === oldRefreshToken
-    );
-    if (tokenIndex === -1) {
-      // Token not found — possible token reuse attack, invalidate all
-      user.refreshTokens = [];
-      await user.save();
-      throw new ApiError(401, 'Token reuse detected — all sessions invalidated');
-    }
-
-    // Remove old token (rotation)
-    user.refreshTokens.splice(tokenIndex, 1);
-
-    // Generate new tokens
-    const accessToken = this.generateAccessToken(user);
-    const refreshToken = this.generateRefreshToken(user);
-
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
-    user.refreshTokens.push({ token: refreshToken, expiresAt });
-    await user.save();
-
-    return { accessToken, refreshToken };
+    if (!user || decoded.version !== user.tokenVersion) throw new ApiError(401, 'Session expired');
+    const index = user.refreshTokens.findIndex((t) => t.token === this.digest(oldRefreshToken));
+    if (index < 0) throw new ApiError(401, 'Session expired');
+    user.refreshTokens.splice(index, 1);
+    return this.issue(user);
   }
-
-  /**
-   * Logout — remove specific refresh token
-   */
+  private digest(token: string) {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+  private async issue(user: IUserDocument) {
+    const refreshToken = this.generateRefreshToken(user);
+    const expiresAt = new Date((jwt.decode(refreshToken) as jwt.JwtPayload).exp! * 1000);
+    user.refreshTokens = user.refreshTokens.slice(-9);
+    user.refreshTokens.push({ token: this.digest(refreshToken), expiresAt });
+    await user.save();
+    return {
+      user: this.sanitizeUser(user),
+      accessToken: this.generateAccessToken(user),
+      refreshToken,
+      expiresAt,
+    };
+  }
   async logout(userId: string, refreshToken: string) {
     await User.findByIdAndUpdate(userId, {
-      $pull: { refreshTokens: { token: refreshToken } },
+      $pull: { refreshTokens: { token: this.digest(refreshToken) } },
+      $inc: { __v: 1 },
     });
   }
 
@@ -151,26 +111,37 @@ class AuthService {
    * Generate password reset token
    */
   async forgotPassword(email: string) {
+    if (!config.emailApiKey || !config.emailFrom)
+      throw new ApiError(503, 'Password reset email is unavailable.');
     const user = await User.findOne({ email });
     if (!user) {
       // Don't reveal if email exists
-      return { message: 'If email exists, a reset link has been sent' };
+      return { message: 'If eligible, the account will receive a reset link' };
     }
 
     const resetToken = crypto.randomBytes(32).toString('hex');
-    user.resetPasswordToken = crypto
-      .createHash('sha256')
-      .update(resetToken)
-      .digest('hex');
+    user.resetPasswordToken = crypto.createHash('sha256').update(resetToken).digest('hex');
     user.resetPasswordExpiry = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
     await user.save();
 
-    // TODO: Send email with reset link
-    // For dev, return the token
-    const resetUrl = `${config.clientUrl}/reset-password/${resetToken}`;
-    console.log(`🔑 Password reset URL: ${resetUrl}`);
-
-    return { message: 'If email exists, a reset link has been sent', resetToken };
+    const resetUrl = config.clientUrl + '/reset-password/' + resetToken;
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      signal: AbortSignal.timeout(12000),
+      headers: {
+        Authorization: 'Bearer ' + config.emailApiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: config.emailFrom,
+        to: [email],
+        subject: 'Reset your CareerAI password',
+        text: 'Open this link within 30 minutes to reset your password. ' + resetUrl,
+      }),
+    }).catch(() => null);
+    if (!response?.ok)
+      console.warn('Password recovery delivery failed. Check the email provider configuration.');
+    return { message: 'If eligible, the account will receive a reset link' };
   }
 
   /**
@@ -188,6 +159,7 @@ class AuthService {
       throw new ApiError(400, 'Invalid or expired reset token');
     }
 
+    user.tokenVersion += 1;
     user.password = newPassword;
     user.resetPasswordToken = undefined;
     user.resetPasswordExpiry = undefined;
@@ -211,14 +183,8 @@ class AuthService {
     });
 
     if (user) {
-      // Link Google account if not already linked
-      if (!user.googleId) {
-        user.googleId = profile.id;
-        if (!user.avatar && profile.photo) {
-          user.avatar = profile.photo;
-        }
-        await user.save();
-      }
+      if (user.googleId !== profile.id)
+        throw new ApiError(409, 'Use your existing sign-in method.');
     } else {
       // Create new user
       user = await User.create({
@@ -230,19 +196,7 @@ class AuthService {
       });
     }
 
-    const accessToken = this.generateAccessToken(user);
-    const refreshToken = this.generateRefreshToken(user);
-
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
-    user.refreshTokens.push({ token: refreshToken, expiresAt });
-    await user.save();
-
-    return {
-      user: this.sanitizeUser(user),
-      accessToken,
-      refreshToken,
-    };
+    return this.issue(user);
   }
 
   /**
@@ -261,7 +215,7 @@ class AuthService {
    */
   async updateProfile(userId: string, updates: { name?: string; avatar?: string }) {
     const user = await User.findByIdAndUpdate(userId, updates, {
-      new: true,
+      returnDocument: 'after',
       runValidators: true,
     });
     if (!user) {

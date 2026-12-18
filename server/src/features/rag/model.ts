@@ -53,7 +53,7 @@ const ragDocumentSchema = new Schema<IRAGDocumentDoc>(
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 ragDocumentSchema.index({ userId: 1, createdAt: -1 });
@@ -71,6 +71,7 @@ export interface IRAGQueryDoc extends Document {
     documentId: mongoose.Types.ObjectId;
     documentTitle: string;
     chunkText: string;
+    citation?: number;
     relevanceScore: number;
   }[];
   createdAt: Date;
@@ -91,13 +92,14 @@ const ragQuerySchema = new Schema<IRAGQueryDoc>(
         documentId: { type: Schema.Types.ObjectId, ref: 'RAGDocument', required: true },
         documentTitle: { type: String, required: true },
         chunkText: { type: String, required: true },
+        citation: Number,
         relevanceScore: { type: Number, required: true },
       },
     ],
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 ragQuerySchema.index({ userId: 1, createdAt: -1 });

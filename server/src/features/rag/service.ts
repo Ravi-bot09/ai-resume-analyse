@@ -1,41 +1,22 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
-import pdfParse from 'pdf-parse';
-import config from '../../config/env.js';
+import { readFileText } from '../../middleware/upload.js';
+import { generate, line } from '../../utils/ai.js';
+import { z } from 'zod';
 import { ApiError } from '../../middleware/errorHandler.js';
-import { extractJson } from '../../utils/jsonParser.js';
 import { RAGDocument, RAGQuery } from './model.js';
 
 class RAGService {
-  private genAI: GoogleGenerativeAI | null = null;
-
-  constructor() {
-    if (config.geminiApiKey) {
-      this.genAI = new GoogleGenerativeAI(config.geminiApiKey);
-    }
-  }
-
-  async uploadDocument(userId: string, file: Express.Multer.File, category: string, tags: string[] = []) {
-    let extractedText = '';
-    try {
-      if (file.mimetype === 'application/pdf') {
-        const pdfData = await pdfParse(file.buffer);
-        extractedText = pdfData.text || '';
-      } else {
-        extractedText = file.buffer.toString('utf-8');
-      }
-    } catch (err) {
-      throw new ApiError(400, 'Failed to extract text from document.');
-    }
-
-    if (!extractedText.trim()) {
-      throw new ApiError(400, 'Document contains no extractable text.');
-    }
-
+  async uploadDocument(
+    userId: string,
+    file: Express.Multer.File,
+    category: import('./model.js').IRAGDocumentDoc['category'],
+    tags: string[] = [],
+  ) {
+    const extractedText = await readFileText(file);
     // Simple chunking strategy (approx 500 words per chunk)
     const words = extractedText.split(/\s+/);
     const chunks: { index: number; text: string }[] = [];
     const CHUNK_SIZE = 500;
-    
+
     for (let i = 0; i < words.length; i += CHUNK_SIZE) {
       chunks.push({
         index: i / CHUNK_SIZE,
@@ -45,9 +26,14 @@ class RAGService {
 
     const doc = await RAGDocument.create({
       userId,
-      title: file.originalname.split('.')[0],
+      title: file.originalname.replace(/\.[^.]+$/, '') || 'Document',
       originalFileName: file.originalname,
-      fileType: file.mimetype === 'application/pdf' ? 'pdf' : 'txt',
+      fileType:
+        file.mimetype === 'application/pdf'
+          ? 'pdf'
+          : /\.md$/i.test(file.originalname)
+            ? 'md'
+            : 'txt',
       fileBuffer: file.buffer,
       chunks,
       status: 'ready',
@@ -59,83 +45,48 @@ class RAGService {
   }
 
   async askQuestion(userId: string, question: string) {
-    if (!this.genAI) throw new ApiError(503, 'Gemini API key is not configured.');
-
-    // 1. Fetch all user documents
     const docs = await RAGDocument.find({ userId, status: 'ready' }).select('title chunks').lean();
-    if (docs.length === 0) throw new ApiError(400, 'No documents available to query.');
-
-    // 2. Prepare context (due to 1.5-flash large context window, we can send a lot of chunks directly)
-    // We will limit to first 100 chunks across all docs to avoid massive payloads for simple accounts
-    let contextText = '';
-    const chunkMap = new Map();
-    let chunkCount = 0;
-
-    for (const doc of docs) {
-      for (const chunk of doc.chunks) {
-        if (chunkCount > 100) break;
-        const chunkId = `[Doc: ${doc.title} - Chunk ${chunk.index}]`;
-        contextText += `\n\n${chunkId}:\n${chunk.text}`;
-        chunkMap.set(chunkId, { documentId: doc._id, documentTitle: doc.title, chunkText: chunk.text });
-        chunkCount++;
-      }
-    }
-
-    // 3. Ask Gemini
-    const model = this.genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-    const prompt = `
-      You are an intelligent knowledge base assistant. Answer the user's question based ONLY on the provided document chunks.
-      If the answer is not contained in the provided chunks, say "I cannot answer this based on the provided documents."
-      
-      For every claim you make, you MUST cite the source using the exact chunk ID format provided (e.g. [Doc: Title - Chunk 0]).
-      
-      Output ONLY valid JSON matching this schema:
-      {
-        "answer": "string (your detailed answer with inline citations)",
-        "usedCitations": ["string (exact chunk IDs used)"]
-      }
-
-      Context Chunks:
-      ${contextText}
-
-      User Question: "${question}"
-    `;
-
-    try {
-      const result = await model.generateContent(prompt);
-      let text = result.response.text();
-      const parsed = extractJson(text);
-
-      // 4. Map citations back to our chunk records for the response
-      const sources = parsed.usedCitations.map((citation: string) => {
-        const chunkRef = chunkMap.get(citation);
-        if (chunkRef) {
+    const words = new Set(question.toLowerCase().match(/[\p{L}\d+#]{3,}/gu) || []);
+    const chunks = docs
+      .flatMap((doc) =>
+        doc.chunks.map((chunk) => {
+          const text = chunk.text.toLowerCase();
+          const hits = [...words].filter((word) => text.includes(word)).length;
           return {
-            documentId: chunkRef.documentId,
-            documentTitle: chunkRef.documentTitle,
-            chunkText: chunkRef.chunkText.substring(0, 200) + '...', // short preview
-            relevanceScore: 1, // simplified
+            documentId: doc._id,
+            documentTitle: doc.title,
+            chunkText: chunk.text.slice(0, 3500),
+            relevanceScore: hits / Math.max(words.size, 1),
           };
-        }
-        return null;
-      }).filter(Boolean);
-
-      const queryRecord = await RAGQuery.create({
-        userId,
-        question,
-        answer: parsed.answer,
-        sources,
-      });
-
-      return queryRecord;
-    } catch (error) {
-      console.error('RAG Query Error:', error);
-      throw new ApiError(500, 'Failed to process RAG query.');
-    }
+        }),
+      )
+      .sort((a, b) => b.relevanceScore - a.relevanceScore)
+      .slice(0, 6);
+    const context = chunks.map((chunk, i) => ({ id: i + 1, text: chunk.chunkText }));
+    const result = await generate(
+      context.length
+        ? 'Answer the career question only from the numbered extracts. Use inline [1] style references and return the corresponding source IDs. If unknown explain that the sources lack evidence.'
+        : 'Give general career guidance. Leave citations empty.',
+      { question, context },
+      z.object({
+        answer: line,
+        citations: z.array(z.number().int().min(1).max(Math.max(1, chunks.length))).max(6),
+      }),
+    );
+    const sources = [...new Set(result.citations)].flatMap((citation) => {
+      const c = chunks[citation - 1];
+      return c ? [{ ...c, citation, chunkText: c.chunkText.slice(0, 300) }] : [];
+    });
+    if (sources.length !== new Set(result.citations).size)
+      throw new ApiError(502, 'Invalid source reference. Please retry.');
+    return RAGQuery.create({ userId, question, answer: result.answer, sources });
   }
 
   async getDocuments(userId: string) {
-    return RAGDocument.find({ userId }).select('-fileBuffer -chunks').sort({ createdAt: -1 }).lean();
+    return RAGDocument.find({ userId })
+      .select('-fileBuffer -chunks')
+      .sort({ createdAt: -1 })
+      .lean();
   }
 
   async deleteDocument(userId: string, docId: string) {

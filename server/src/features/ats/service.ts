@@ -1,97 +1,43 @@
-import pdfParse from "pdf-parse";
-import { GoogleGenerativeAI } from "@google/generative-ai";
-import config from "../../config/env.js";
-import { ApiError } from "../../middleware/errorHandler.js";
-import { extractJson } from "../../utils/jsonParser.js";
+import { ApiError } from '../../middleware/errorHandler.js';
+import mongoose from 'mongoose';
+import { z } from 'zod';
+import { generate, score, line, list } from '../../utils/ai.js';
+import { resumeService } from '../resume/service.js';
+import { readFileText } from '../../middleware/upload.js';
 
-export class AtsService {
-  private genAI: GoogleGenerativeAI | null = null;
-
-  constructor() {
-    console.log("======================================");
-    console.log("Gemini Config Key:", config.geminiApiKey);
-
-    if (config.geminiApiKey && config.geminiApiKey.trim() !== "") {
-      console.log("✅ Initializing Gemini AI...");
-      this.genAI = new GoogleGenerativeAI(config.geminiApiKey);
-      console.log("✅ Gemini AI Initialized Successfully");
-    } else {
-      console.log("❌ Gemini API Key Missing");
-    }
-
-    console.log("======================================");
-  }
-
-  public async analyzeResume(fileBuffer: Buffer): Promise<any> {
-    if (!this.genAI) {
-      throw new ApiError(
-        503,
-        "Gemini API key is not configured. Please add GEMINI_API_KEY to your .env file."
-      );
-    }
-
-    try {
-      // Extract text from PDF
-      const pdfData = await pdfParse(fileBuffer);
-      const resumeText = pdfData.text;
-
-      if (!resumeText || resumeText.trim().length === 0) {
-        throw new ApiError(
-          400,
-          "Could not extract text from the provided PDF."
-        );
-      }
-
-      const model = this.genAI.getGenerativeModel({
-        model: "gemini-2.5-flash",
-      });
-
-      const prompt = `
-You are an expert ATS (Applicant Tracking System) parser and technical recruiter.
-
-Analyze the following resume and return ONLY valid JSON.
-
-{
-  "overallScore": number,
-  "breakdown":[
-    {"label":"Formatting & Structure","score":number},
-    {"label":"Impact & Metrics","score":number},
-    {"label":"Skills & Keywords","score":number}
-  ],
-  "improvements":[
+const report = z.object({
+  overallScore: score,
+  breakdown: z
+    .array(z.object({ label: line, score }))
+    .min(3)
+    .max(6),
+  strengths: list,
+  weaknesses: list,
+  improvements: list.min(1),
+});
+const Analysis = mongoose.model(
+  'Analysis',
+  new mongoose.Schema(
     {
-      "type":"warning|success",
-      "title":"string",
-      "description":"string"
-    }
-  ]
-}
-
-Resume:
-"""
-${resumeText}
-"""
-`;
-
-      const result = await model.generateContent(prompt);
-      const response = await result.response;
-      const text = response.text();
-
-      return extractJson(text);
-    } catch (error: any) {
-      console.error("ATS Analysis Error:", error);
-
-      if (error instanceof ApiError) {
-        throw error;
-      }
-
-      throw new ApiError(
-        500,
-        error?.message ||
-          "Failed to analyze resume. Gemini API returned an error."
-      );
-    }
-  }
-}
-
-export const atsService = new AtsService();
+      userId: { type: mongoose.Schema.Types.ObjectId, index: true, required: true },
+      title: String,
+      report: mongoose.Schema.Types.Mixed,
+    },
+    { timestamps: true },
+  ),
+);
+export const atsService = {
+  async analyzeResume(userId: string, file?: Express.Multer.File, id?: string) {
+    const resume = file
+      ? { title: file.originalname, extractedText: await readFileText(file, true) }
+      : await resumeService.getResumeById(userId, id!);
+    if (!resume.extractedText?.trim()) throw new ApiError(422, 'Upload a searchable PDF.');
+    const result = await generate(
+      'Estimate resume quality. Evaluate structure, skills, language and evidence of impact. Give specific suggestions without adding facts.',
+      { resume: resume.extractedText },
+      report,
+    );
+    return Analysis.create({ userId, title: resume.title, report: result });
+  },
+  history: (userId: string) => Analysis.find({ userId }).sort({ createdAt: -1 }).lean(),
+};

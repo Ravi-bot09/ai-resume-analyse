@@ -31,3 +31,10 @@ uploads/
 
 # Coverage
 coverage/
+.env.*
+!.env.example
+package-lock.json
+playwright-report/
+test-results/
+.qa/
+.local-mongo/

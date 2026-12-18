@@ -54,7 +54,6 @@ export interface IResume {
   userId: string;
   title: string;
   originalFileName: string;
-  cloudinaryUrl: string;
   extractedText: string;
   parsedData: IParsedResumeData;
   version: number;
@@ -101,45 +100,17 @@ export interface IProject {
 // ============================================
 export interface IATSAnalysis {
   _id: string;
-  userId: string;
-  resumeId: string;
-  overallScore: number;
-  breakdown: IATSBreakdown;
-  improvements: IImprovement[];
-  formattingSuggestions: string[];
+  title: string;
   createdAt: string;
+  report: {
+    overallScore: number;
+    breakdown: { label: string; score: number }[];
+    strengths: string[];
+    weaknesses: string[];
+    improvements: string[];
+  };
 }
 
-export interface IATSBreakdown {
-  formatting: IDimensionScore;
-  grammar: IDimensionScore;
-  skills: IDimensionScore;
-  experience: IDimensionScore;
-  keywords: IDimensionScore;
-  impact: IDimensionScore;
-}
-
-export interface IDimensionScore {
-  score: number;
-  feedback: string[];
-  issues?: IIssue[];
-}
-
-export interface IIssue {
-  type: string;
-  description: string;
-  severity: 'high' | 'medium' | 'low';
-  suggestion: string;
-}
-
-export interface IImprovement {
-  priority: 'high' | 'medium' | 'low';
-  section: string;
-  suggestion: string;
-  example?: string;
-}
-
-// ============================================
 // JD Matching Types
 // ============================================
 export interface IJDMatch {
@@ -294,9 +265,8 @@ export interface IRAGDocument {
   userId: string;
   title: string;
   originalFileName: string;
-  fileType: 'pdf' | 'txt' | 'md' | 'docx';
-  cloudinaryUrl: string;
-  chunkCount: number;
+  fileType: 'pdf' | 'txt' | 'md';
+  chunkCount?: number;
   status: 'processing' | 'ready' | 'error';
   category: 'notes' | 'book' | 'interview-experience' | 'other';
   tags: string[];
@@ -311,6 +281,7 @@ export interface IRAGQuery {
 }
 
 export interface IRAGSource {
+  citation?: number;
   documentId: string;
   documentTitle: string;
   chunkText: string;

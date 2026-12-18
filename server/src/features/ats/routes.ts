@@ -1,46 +1,20 @@
-import { Router, Request, Response, NextFunction } from 'express';
-import multer from 'multer';
+import { Router } from 'express';
+import { z } from 'zod';
+import { protect, type AuthRequest, uploadResume } from '../../middleware/index.js';
 import { atsService } from './service.js';
-import { protect } from '../../middleware/auth.js';
-import { ApiError } from '../../middleware/errorHandler.js';
-
 const router: Router = Router();
-
-// Configure multer to store file in memory
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: 10 * 1024 * 1024, // 10MB limit
-  },
-  fileFilter: (_req, file, cb) => {
-    // Only accept PDF for now
-    if (file.mimetype === 'application/pdf') {
-      cb(null, true);
-    } else {
-      cb(new ApiError(400, 'Only PDF files are supported currently.') as any, false);
-    }
-  },
+router.post('/analyze', protect, uploadResume.single('resume'), async (req: AuthRequest, res) => {
+  const id = req.file
+    ? undefined
+    : z
+        .string()
+        .regex(/^[a-f0-9]{24}$/i, 'Select a resume or upload a PDF.')
+        .parse(req.body?.resumeId);
+  res
+    .status(201)
+    .json({ success: true, data: await atsService.analyzeResume(req.account!._id, req.file, id) });
 });
-
-export const analyzeResume = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    if (!req.file) {
-      throw new ApiError(400, 'No resume file uploaded.');
-    }
-
-    const result = await atsService.analyzeResume(req.file.buffer);
-
-    res.json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    next(error);
-  }
-};
-
-// Route: POST /api/ats/analyze
-// Protected route, requires authentication
-router.post('/analyze', protect, upload.single('resume'), analyzeResume);
-
+router.get('/', protect, async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await atsService.history(req.account!._id) });
+});
 export default router;

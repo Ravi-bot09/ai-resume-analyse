@@ -66,7 +66,7 @@ const jdMatchSchema = new Schema<IJDMatchDocument>(
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 jdMatchSchema.index({ userId: 1, createdAt: -1 });

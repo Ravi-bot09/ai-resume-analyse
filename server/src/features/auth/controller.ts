@@ -4,13 +4,13 @@ import { AuthRequest } from '../../middleware/auth.js';
 import { config } from '../../config/index.js';
 import { ApiError } from '../../middleware/errorHandler.js';
 
-const REFRESH_COOKIE_OPTIONS = {
+export const refreshCookie = (expires: Date) => ({
   httpOnly: true,
   secure: config.nodeEnv === 'production',
   sameSite: 'strict' as const,
-  maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+  expires,
   path: '/api/auth',
-};
+});
 
 class AuthController {
   /**
@@ -21,7 +21,7 @@ class AuthController {
       const { name, email, password } = req.body;
       const result = await authService.signup(name, email, password);
 
-      res.cookie('refreshToken', result.refreshToken, REFRESH_COOKIE_OPTIONS);
+      res.cookie('refreshToken', result.refreshToken, refreshCookie(result.expiresAt));
 
       res.status(201).json({
         success: true,
@@ -43,7 +43,7 @@ class AuthController {
       const { email, password } = req.body;
       const result = await authService.login(email, password);
 
-      res.cookie('refreshToken', result.refreshToken, REFRESH_COOKIE_OPTIONS);
+      res.cookie('refreshToken', result.refreshToken, refreshCookie(result.expiresAt));
 
       res.json({
         success: true,
@@ -62,23 +62,29 @@ class AuthController {
    */
   async refresh(req: Request, res: Response, next: NextFunction) {
     try {
-      const refreshToken = req.cookies?.refreshToken || req.body.refreshToken;
+      const refreshToken = req.cookies?.refreshToken;
       if (!refreshToken) {
+        if (req.path === '/session') {
+          res.json({ success: true, data: null });
+          return;
+        }
         res.status(401).json({ success: false, error: 'No refresh token' });
         return;
       }
 
       const result = await authService.refreshAccessToken(refreshToken);
 
-      res.cookie('refreshToken', result.refreshToken, REFRESH_COOKIE_OPTIONS);
+      res.cookie('refreshToken', result.refreshToken, refreshCookie(result.expiresAt));
 
       res.json({
         success: true,
-        data: { accessToken: result.accessToken },
+        data: { user: result.user, accessToken: result.accessToken },
       });
     } catch (error) {
-      // Clear cookie on refresh failure
-      res.clearCookie('refreshToken', { path: '/api/auth' });
+      if (req.path === '/session' && error instanceof ApiError && error.statusCode === 401) {
+        res.json({ success: true, data: null });
+        return;
+      }
       next(error);
     }
   }
@@ -89,8 +95,8 @@ class AuthController {
   async logout(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const refreshToken = req.cookies?.refreshToken;
-      if (req.user && refreshToken) {
-        await authService.logout(req.user._id, refreshToken);
+      if (req.account && refreshToken) {
+        await authService.logout(req.account!._id, refreshToken);
       }
 
       res.clearCookie('refreshToken', { path: '/api/auth' });
@@ -123,8 +129,8 @@ class AuthController {
       const token = Array.isArray(req.params.token) ? req.params.token[0] : req.params.token;
       const { password } = req.body;
 
-      if (!token) {
-        throw new ApiError(400, 'Reset token is required');
+      if (!token || !/^[a-f0-9]{64}$/.test(token)) {
+        throw new ApiError(400, 'Invalid reset link');
       }
 
       const result = await authService.resetPassword(token, password);
@@ -136,23 +142,11 @@ class AuthController {
   }
 
   /**
-   * GET /api/auth/config
-   */
-  async getConfig(_req: Request, res: Response, _next: NextFunction) {
-    try {
-      const googleEnabled = Boolean(config.googleClientId && config.googleClientSecret);
-      res.json({ success: true, data: { googleEnabled } });
-    } catch (error) {
-      res.status(500).json({ success: false, error: 'Unable to load auth configuration' });
-    }
-  }
-
-  /**
    * GET /api/auth/me
    */
   async getMe(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const user = await authService.getProfile(req.user!._id);
+      const user = await authService.getProfile(req.account!._id);
 
       res.json({ success: true, data: user });
     } catch (error) {
@@ -165,7 +159,7 @@ class AuthController {
    */
   async updateProfile(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const user = await authService.updateProfile(req.user!._id, req.body);
+      const user = await authService.updateProfile(req.account!._id, req.body);
 
       res.json({ success: true, data: user });
     } catch (error) {

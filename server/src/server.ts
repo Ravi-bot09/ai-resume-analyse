@@ -1,27 +1,12 @@
 import { config, connectDB } from './config/index.js';
 import app from './app.js';
-
-const startServer = async () => {
-  try {
-    // Connect to MongoDB
-    await connectDB();
-
-    // Start Express server
-    app.listen(config.port, () => {
-      console.log(`
-╔══════════════════════════════════════════════════╗
-║     🚀 AI Career Coach API Server               ║
-║──────────────────────────────────────────────────║
-║  Port:        ${String(config.port).padEnd(35)}║
-║  Environment: ${config.nodeEnv.padEnd(35)}║
-║  Client URL:  ${config.clientUrl.padEnd(35)}║
-╚══════════════════════════════════════════════════╝
-      `);
-    });
-  } catch (error) {
-    console.error('❌ Failed to start server:', error);
+const server = app.listen(config.port, config.nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1');
+server
+  .once('listening', () => {
+    console.log('CareerAI API listening on port', config.port);
+    void connectDB();
+  })
+  .on('error', () => {
+    console.error('Cannot open HTTP port. Check PORT.');
     process.exit(1);
-  }
-};
-
-startServer();
+  });
