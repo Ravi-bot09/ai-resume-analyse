@@ -4,7 +4,7 @@
   "buildCommand": "corepack pnpm build:client",
   "outputDirectory": "client/dist",
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://replace-with-render-host.invalid/api/:path*" },
+    { "source": "/api/:path*", "destination": "https://ai-resume-analyse-suz3.onrender.com/api/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "headers": [
